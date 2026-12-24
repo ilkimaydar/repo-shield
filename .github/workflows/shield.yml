@@ -1,0 +1,124 @@
+name: Shield
+
+# Reusable security scan. Other repositories call it with:
+#   uses: ilkimaydar/repo-shield/.github/workflows/shield.yml@<commit SHA>
+# It only reads code. It needs no write permission.
+on:
+  workflow_call:
+    secrets:
+      SHIELD_DENYLIST:
+        description: Private words that must never appear, one per line. Optional.
+        required: false
+
+permissions: {}
+
+env:
+  SHIELD_DIR: ${{ github.workspace }}/shield
+  TARGET_DIR: ${{ github.workspace }}/target
+
+jobs:
+  secrets:
+    name: Secrets and private data
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read # clone the repository
+    env:
+      GITLEAKS_VERSION: 8.30.1
+      GITLEAKS_SHA256: 551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb
+    steps:
+      - name: Check out the repository with full history
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: target
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Check out the shield at the version the caller pinned
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: shield
+          persist-credentials: false
+      - name: Install gitleaks and verify its checksum
+        run: |
+          curl -sSfL --retry 3 -o "$RUNNER_TEMP/gitleaks.tar.gz" \
+            "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz"
+          echo "${GITLEAKS_SHA256}  $RUNNER_TEMP/gitleaks.tar.gz" | sha256sum --check --strict
+          tar -xzf "$RUNNER_TEMP/gitleaks.tar.gz" -C "$RUNNER_TEMP" gitleaks
+      - name: Scan every commit for secrets
+        run: |
+          cd "$RUNNER_TEMP"
+          ./gitleaks git "$TARGET_DIR" --config "$SHIELD_DIR/config/gitleaks.toml" \
+            --log-opts="--all" --redact --no-banner --verbose
+      - name: Scan files for private data
+        if: ${{ !cancelled() }}
+        env:
+          SHIELD_DENYLIST: ${{ secrets.SHIELD_DENYLIST }}
+        run: python3 -I "$SHIELD_DIR/shield.py" check "$TARGET_DIR"
+
+  workflows:
+    name: Workflow hardening
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read # clone the repository
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: target
+          persist-credentials: false
+      - name: Check out the shield at the version the caller pinned
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: shield
+          persist-credentials: false
+      - name: Install zizmor and verify its checksum
+        run: |
+          python3 -m venv "$RUNNER_TEMP/venv"
+          "$RUNNER_TEMP/venv/bin/pip" install --quiet --no-deps --only-binary :all: \
+            --require-hashes -r "$SHIELD_DIR/config/requirements-ci.txt"
+      - name: Check GitHub Actions workflows
+        run: |
+          if [ ! -d "$TARGET_DIR/.github/workflows" ]; then
+            echo "No workflows to check."
+            exit 0
+          fi
+          cd "$RUNNER_TEMP"
+          venv/bin/zizmor --offline --no-progress --min-severity medium \
+            --config "$SHIELD_DIR/config/zizmor.yml" "$TARGET_DIR"
+
+  dependencies:
+    name: Known vulnerable dependencies
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read # clone the repository
+    env:
+      OSV_VERSION: 2.8.1
+      OSV_SHA256: 57f5f728d1d2e5fe74c38e9e900d3ce707316b206360cfc3a798eb997d183b1f
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: target
+          persist-credentials: false
+      - name: Install osv-scanner and verify its checksum
+        run: |
+          curl -sSfL --retry 3 -o "$RUNNER_TEMP/osv-scanner" \
+            "https://github.com/google/osv-scanner/releases/download/v${OSV_VERSION}/osv-scanner_linux_amd64"
+          echo "${OSV_SHA256}  $RUNNER_TEMP/osv-scanner" | sha256sum --check --strict
+          chmod +x "$RUNNER_TEMP/osv-scanner"
+      - name: Check dependencies against the OSV database
+        run: |
+          cd "$RUNNER_TEMP"
+          code=0
+          ./osv-scanner scan source --recursive "$TARGET_DIR" || code=$?
+          if [ "$code" -eq 128 ]; then
+            echo "No dependency files to check."
+            exit 0
+          fi
+          exit "$code"

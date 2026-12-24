@@ -1,0 +1,5 @@
+# Rules used by repo-shield. Extends the full default gitleaks rule set.
+title = "repo-shield"
+
+[extend]
+useDefault = true

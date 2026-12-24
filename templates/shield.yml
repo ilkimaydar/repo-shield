@@ -1,0 +1,23 @@
+name: Shield
+
+on:
+  push:
+  pull_request:
+  schedule:
+    - cron: "41 5 * * 1"
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: shield-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  shield:
+    name: Shield
+    permissions:
+      contents: read # read-only scan
+    uses: ilkimaydar/repo-shield/.github/workflows/shield.yml@__SHIELD_SHA__ # __SHIELD_VERSION__
+    secrets:
+      SHIELD_DENYLIST: ${{ secrets.SHIELD_DENYLIST }}
