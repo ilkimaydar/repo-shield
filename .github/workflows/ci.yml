@@ -34,3 +34,5 @@ jobs:
     permissions:
       contents: read # read-only scan
     uses: ./.github/workflows/shield.yml
+    secrets:
+      SHIELD_DENYLIST: ${{ secrets.SHIELD_DENYLIST }}

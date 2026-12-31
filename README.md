@@ -7,7 +7,7 @@ Security scan and safe defaults for public GitHub repositories. One workflow fil
 | Check | Tool | Scope |
 | --- | --- | --- |
 | Passwords, keys and tokens | [gitleaks](https://github.com/gitleaks/gitleaks) | every commit on every branch |
-| Private data: key files, `.env` files, Drive links, local user paths, your own private words | `shield.py` | current files |
+| Private data: key files, `.env` files, Drive links, local user paths, your own private words | `shield.py` | current files; every commit too when run locally with `--history` |
 | Unsafe GitHub Actions workflows | [zizmor](https://github.com/zizmorcore/zizmor) | all workflow files |
 | Dependencies with known vulnerabilities | [osv-scanner](https://github.com/google/osv-scanner) | supported dependency files |
 

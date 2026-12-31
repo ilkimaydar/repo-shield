@@ -24,10 +24,10 @@ SKIP_DIRS = {".git", "node_modules", ".venv", "venv", "__pycache__"}
 
 # Files that should not be in a public repository, whatever they contain.
 SENSITIVE_FILES = [
-    ".env", ".env.*", "*.pem", "*.key", "*.p12", "*.pfx", "*.jks", "*.keystore",
+    ".env", ".env.*", "*.env", ".envrc", ".htpasswd", "*.p8", "*.pem", "*.key", "*.p12", "*.pfx", "*.jks", "*.keystore",
     "id_rsa", "id_dsa", "id_ecdsa", "id_ed25519", "*.kdbx", ".netrc", ".pypirc", ".npmrc",
     ".git-credentials", "credentials.json", "client_secret*.json", "service-account*.json",
-    "*.sqlite", "*.sqlite3", "*.tfstate", "*.ppk",
+    "*.sqlite", "*.sqlite3", "*.tfstate", "*.tfstate.*", "*.ppk",
 ]
 ALLOWED_FILES = [".env.example", ".env.sample", ".env.template"]
 
@@ -41,7 +41,7 @@ RULES = [
     ("google-api-key", r"\bAIza[A-Za-z0-9_-]{35}"),
     ("slack-token", r"\bxox[abeoprs]-[A-Za-z0-9-]{10,}"),
     ("stripe-key", r"\b[rs]k_live_[A-Za-z0-9]{20,}"),
-    ("password-in-url", r"\b[a-z][a-z0-9+.-]*://[^\s/:@\"'<>${}]+:[^\s/@\"'<>${}]{3,}@"),
+    ("password-in-url", r"\b[a-z][a-z0-9+.-]{0,30}://[^\s/:@\"'<>${}]*:[^\s/@\"'<>${}]{3,}@"),
     ("private-drive-link", r"https?://(?:drive|docs)\.google\.com/[^\s\"'<>)]*[A-Za-z0-9_-]{25,}"),
     ("local-user-path", r"(?:\b[A-Za-z]:\\{1,2}Users\\{1,2}|/Users/)(?!Public\b|Shared\b|<|\$|%)[A-Za-z0-9._-]+"),
 ]
@@ -64,7 +64,7 @@ def is_sensitive(name: str) -> bool:
 
 def load_denylist(path: str | None) -> list[re.Pattern[str]]:
     """Private words, one per line, from a file or the SHIELD_DENYLIST variable."""
-    text = Path(path).read_text(encoding="utf-8") if path else os.environ.get("SHIELD_DENYLIST", "")
+    text = Path(path).read_text(encoding="utf-8-sig") if path else os.environ.get("SHIELD_DENYLIST", "")
     words = [w.strip() for w in text.splitlines()]
     words = [w for w in words if w and not w.startswith("#")]
     return [re.compile(r"(?<!\w)" + re.escape(w) + r"(?!\w)", re.IGNORECASE) for w in words]
@@ -116,10 +116,11 @@ def scan_tree(root: Path, deny: list[re.Pattern[str]]) -> tuple[list[str], list[
             skipped.append(f"{rel}: over {MAX_BYTES // 1024 // 1024} MB")
             continue
         data = path.read_bytes()
-        if b"\0" in data[:8192]:
+        encoding = "utf-16" if data.startswith((b"\xff\xfe", b"\xfe\xff")) else "utf-8"
+        if encoding == "utf-8" and b"\0" in data[:8192]:
             skipped.append(f"{rel}: binary")
             continue
-        for number, line in enumerate(data.decode("utf-8", "replace").splitlines(), 1):
+        for number, line in enumerate(data.decode(encoding, "replace").splitlines(), 1):
             findings += [f"{rel}:{number}: {hit}" for hit in scan_line(line, deny)]
     return findings, skipped, count
 
@@ -130,7 +131,8 @@ def scan_history(root: Path, deny: list[re.Pattern[str]]) -> list[str]:
         raise RuntimeError("--history needs a git repository")
     if git(root, "rev-parse", "--is-shallow-repository").stdout.strip() == b"true":
         raise RuntimeError("--history needs a full clone; this one is shallow")
-    cmd = ["git", "-C", str(root), "-c", "core.quotePath=false", "log", "--all", "-m", "-p",
+    cmd = ["git", "-C", str(root), "-c", "core.quotePath=false", "-c", "log.showRoot=true",
+           "log", "--all", "-m", "-p", "--text", "--src-prefix=a/", "--dst-prefix=b/",
            "--no-color", "--no-ext-diff", "--no-textconv", "--no-renames", "--unified=0",
            "--format=%x01%h%n%B%x02"]
     found: dict[str, None] = {}
@@ -151,8 +153,8 @@ def scan_history(root: Path, deny: list[re.Pattern[str]]) -> list[str]:
             elif in_header:
                 if line.startswith("@@"):
                     in_header = False
-                elif line.startswith("+++ b/"):
-                    name = line[6:].rstrip("\t")
+                elif line.startswith(("+++ b/", '+++ "b/')):
+                    name = line[4:].strip('"\t')[2:]
                     if is_sensitive(name.rsplit("/", 1)[-1]):
                         found[f"{commit} {name}: sensitive-file"] = None
                     if any(rx.search(name) for rx in deny):
@@ -178,8 +180,11 @@ def check(args: argparse.Namespace) -> int:
         deny = load_denylist(args.denylist)
         findings, skipped, count = scan_tree(root, deny)
         old = scan_history(root, deny) if args.history else []
-    except (OSError, RuntimeError) as exc:
+    except (OSError, RuntimeError, ValueError) as exc:
         print(f"error: {exc}", file=sys.stderr)
+        return 2
+    if not count and any(p.name != ".git" for p in root.iterdir()):
+        print("error: no files were checked; is this folder ignored by git?", file=sys.stderr)
         return 2
     for item in findings:
         print(f"FOUND   {item}")
@@ -203,7 +208,7 @@ def init(args: argparse.Namespace) -> int:
         return 2
     for name, rel in TEMPLATES.items():
         src, dest = source / name, root / rel
-        if dest.exists():
+        if dest.exists() or dest.is_symlink():
             print(f"kept    {rel} (already there)")
             continue
         text = src.read_text(encoding="utf-8")
@@ -232,4 +237,5 @@ def main(argv: list[str] | None = None) -> int:
 
 
 if __name__ == "__main__":
+    sys.stdout.reconfigure(errors="backslashreplace")  # file names a Windows console cannot show
     sys.exit(main())

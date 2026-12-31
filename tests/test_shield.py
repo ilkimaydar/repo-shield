@@ -63,7 +63,7 @@ class ShieldTest(unittest.TestCase):
         self.assertEqual(run("check", str(self.dir))[0], 0)
 
     def test_sensitive_files(self):
-        for name in (".env", ".env.local", "server.pem", "ID_RSA", "client_secret_1.json"):
+        for name in (".env", ".env.local", "prod.env", "a.p8", "terraform.tfstate.backup", "server.pem", "ID_RSA", "client_secret_1.json"):
             self.assertTrue(shield.is_sensitive(name), name)
         for name in (".env.example", "keys.md", "environment.yml"):
             self.assertFalse(shield.is_sensitive(name), name)
@@ -101,6 +101,53 @@ class ShieldTest(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertIn("old.txt: github-token", out)
         self.assertIn(".env: sensitive-file", out)
+
+    def test_history_reads_merges_unusual_paths_and_undiffed_files(self):
+        git(self.dir, "init", "-q")
+        git(self.dir, "config", "diff.noprefix", "true")
+        git(self.dir, "config", "log.showRoot", "false")
+        (self.dir / ".gitattributes").write_text("*.dat -diff\n")
+        (self.dir / "x.dat").write_text(FAKES["github-token"] + "\n")
+        (self.dir / "cert.p12").write_bytes(b"\0\1")
+        (self.dir / "tab\there").mkdir()
+        (self.dir / "tab\there" / ".env").write_text("A=1\n")
+        git(self.dir, "add", "-A")
+        git(self.dir, "commit", "-qm", "add")
+        git(self.dir, "rm", "-rq", "x.dat", "cert.p12", "tab\there")
+        git(self.dir, "commit", "-qm", "remove")
+        code, out = run("check", str(self.dir), "--history")
+        self.assertEqual(code, 1)
+        self.assertIn("x.dat: github-token", out)
+        self.assertIn("cert.p12: sensitive-file", out)
+        self.assertIn(".env: sensitive-file", out)
+
+    def test_no_files_checked_is_an_error(self):
+        git(self.dir, "init", "-q")
+        (self.dir / ".gitignore").write_text("build/\n")
+        build = self.dir / "build"
+        build.mkdir()
+        (build / "a.txt").write_text("x")
+        self.assertEqual(run("check", str(build))[0], 2)
+
+    def test_utf16_file_and_denylist_with_bom(self):
+        (self.dir / "a.txt").write_text(FAKES["github-token"], encoding="utf-16")
+        self.assertIn("a.txt:1: github-token", run("check", str(self.dir))[1])
+        deny = self.dir.parent / (self.dir.name + "-deny.txt")
+        self.addCleanup(deny.unlink)
+        deny.write_text("Jane Example\n", encoding="utf-8-sig")
+        (self.dir / "a.txt").write_text("jane example\n")
+        self.assertEqual(run("check", str(self.dir), "--denylist", str(deny))[0], 1)
+        deny.write_text("Jane Example\n", encoding="utf-16")
+        self.assertEqual(run("check", str(self.dir), "--denylist", str(deny))[0], 2)
+
+    def test_password_in_url_without_a_user(self):
+        self.assertIn("password-in-url", shield.scan_line("redis://:" + "hunter22" + "@db.example.org", []))
+
+    def test_init_does_not_follow_a_dangling_link(self):
+        outside = self.dir.parent / (self.dir.name + "-outside")
+        (self.dir / "SECURITY.md").symlink_to(outside)
+        run("init", str(self.dir), "--ref", "a" * 40)
+        self.assertFalse(outside.exists())
 
     def test_history_without_git_is_an_error(self):
         self.assertEqual(run("check", str(self.dir), "--history")[0], 2)
